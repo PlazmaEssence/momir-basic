@@ -5,10 +5,7 @@ UI, and exposes the summon/search/print/settings API.
 Dev (Mac):  uvicorn app.main:app --reload
 Pi:         started by scripts/momir.service on boot
 """
-import base64
 import hashlib
-import io
-import os
 import subprocess
 import uuid
 from collections import OrderedDict
@@ -21,7 +18,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import build_db, build_tokens, card_art, config as config_module, db, tokens
+from . import build_db, build_tokens, card_art, config as config_module, db, printsvc_client, tokens
 from .printer.render import render_card, render_card_full, render_card_full_preview
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -29,11 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_PENDING = 50
 
 # The printsvc process owns the actual printer connection (see printsvc/main.py
-# for why); this app never touches a PrinterDriver directly, it just calls
-# printsvc over localhost HTTP. Fallback used only for rendering a preview
+# for why); this app never touches a PrinterDriver directly, it goes through
+# printsvc_client. Fallback used only for rendering a preview
 # when printsvc happens to be unreachable — printing itself will still report
 # a clear error at that point rather than silently succeeding.
-PRINTSVC_URL = os.environ.get("MOMIR_PRINTSVC_URL", "http://127.0.0.1:8002")
 FALLBACK_RENDER_CONFIG = {"paper_width_mm": 80, "card_layout": "custom"}
 
 
@@ -52,7 +48,10 @@ def _detect_version() -> str:
             return result.stdout.strip() or "unknown"
     except Exception:
         pass
-    return "unknown"
+    try:  # written by scripts/deploy_lite.sh, which copies files without git
+        return (REPO_ROOT / "VERSION").read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
 
 
 class AppState:
@@ -74,7 +73,8 @@ state = AppState()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    build_db.ensure_database(progress=print)
+    if not printsvc_client.is_lite():
+        build_db.ensure_database(progress=print)
     state.art_config = config_module.load_config()["art"]
     state.version = _detect_version()
     print(f"Loaded {db.card_count()} creature cards")
@@ -117,30 +117,15 @@ class SettingsUpdate(BaseModel):
     art: dict | None = None
 
 
-def _encode_png_base64(image) -> str:
-    buf = io.BytesIO()
-    image.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
 def _image_to_data_url(image) -> str:
-    return f"data:image/png;base64,{_encode_png_base64(image)}"
-
-
-def _printsvc_status() -> dict | None:
-    try:
-        resp = requests.get(f"{PRINTSVC_URL}/api/status", timeout=3)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException:
-        return None
+    return f"data:image/png;base64,{printsvc_client.encode_png_base64(image)}"
 
 
 def _printer_render_config() -> dict:
     """paper_width_mm/card_layout needed to render a preview. Falls back to
     defaults if printsvc is unreachable so summon/preview still work — the
     print itself will report a clear error at that point instead."""
-    status = _printsvc_status()
+    status = printsvc_client.get_status()
     if status is None:
         return FALLBACK_RENDER_CONFIG
     return {"paper_width_mm": status["paper_width_mm"], "card_layout": status["card_layout"]}
@@ -148,20 +133,9 @@ def _printer_render_config() -> dict:
 
 def _printsvc_get_settings() -> dict:
     try:
-        resp = requests.get(f"{PRINTSVC_URL}/api/settings", timeout=3)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException as e:
-        raise HTTPException(503, f"print service unreachable: {e}")
-
-
-def _printsvc_print(image) -> dict:
-    try:
-        resp = requests.post(f"{PRINTSVC_URL}/api/print", json={"image": _encode_png_base64(image)}, timeout=30)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException as e:
-        return {"ok": False, "detail": f"print service unreachable: {e}"}
+        return printsvc_client.get_settings()
+    except printsvc_client.Unreachable as e:
+        raise HTTPException(503, str(e))
 
 
 def _build_preview(card: dict) -> dict:
@@ -211,17 +185,12 @@ def index():
 
 @app.get("/api/health")
 def health():
-    status = _printsvc_status()
-    printer_status = status["printer"] if status else {
-        "driver": "unknown",
-        "connected": False,
-        "detail": "print service unreachable",
-    }
     return {
         "card_count": db.card_count(),
-        "printer": printer_status,
+        "printer": printsvc_client.printer_health(),
         "art_enabled": state.art_config.get("enabled", True),
         "version": state.version,
+        "can_rebuild": not printsvc_client.is_lite(),
     }
 
 
@@ -245,8 +214,14 @@ def cmc_counts():
     return db.cmc_counts()
 
 
+def _require_rebuild_allowed() -> None:
+    if printsvc_client.is_lite():
+        raise HTTPException(409, "This Pi is too small to rebuild. Run scripts/deploy_lite.sh on your computer.")
+
+
 @app.post("/api/rebuild_db")
 def rebuild_db():
+    _require_rebuild_allowed()
     try:
         build_db.download_atomic_cards()
         build_db.download_set_list()
@@ -292,6 +267,7 @@ def token_build_status():
 
 @app.post("/api/tokens/rebuild")
 def rebuild_tokens():
+    _require_rebuild_allowed()
     # A few hundred MB of downloads, so run it in the background and let the
     # UI poll /api/tokens/build_status instead of holding a request open.
     started = build_tokens.start_background()
@@ -336,7 +312,7 @@ def print_card(req: PrintRequest):
     pending = state.pending.get(req.token)
     if pending is None:
         raise HTTPException(404, "nothing pending for that token (summon/preview first)")
-    return _printsvc_print(pending["image"])
+    return printsvc_client.print_image(pending["image"])
 
 
 @app.get("/api/settings")
@@ -348,15 +324,15 @@ def get_settings():
 def update_settings(update: SettingsUpdate):
     if update.printer:
         try:
-            resp = requests.post(f"{PRINTSVC_URL}/api/settings", json=update.printer, timeout=10)
-            resp.raise_for_status()
-        except requests.RequestException as e:
-            raise HTTPException(503, f"print service unreachable: {e}")
+            printsvc_client.update_settings(update.printer)
+        except printsvc_client.Unreachable as e:
+            raise HTTPException(503, str(e))
     if update.art:
         # Re-load from disk right before merging so we don't clobber a change
         # printsvc made to the "printer" section of the same file in between.
-        cfg = config_module.load_config()
-        cfg["art"].update(update.art)
-        config_module.save_config(cfg)
+        with config_module.LOCK:
+            cfg = config_module.load_config()
+            cfg["art"].update(update.art)
+            config_module.save_config(cfg)
         state.art_config = cfg["art"]
     return {"printer": _printsvc_get_settings(), "art": state.art_config}

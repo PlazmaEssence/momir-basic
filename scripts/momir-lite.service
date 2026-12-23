@@ -1,0 +1,19 @@
+[Unit]
+Description=Momir Vig (single-process version for small Pis)
+After=network.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__PROJECT_DIR__
+ExecStart=__PROJECT_DIR__/.venv/bin/python -m lite.main
+Environment=PYTHONUNBUFFERED=1
+# Fewer malloc pools, so threads don't each hold on to freed memory.
+Environment=MALLOC_ARENA_MAX=2
+# If memory runs out, stop this rather than Wi-Fi or SSH.
+OOMScoreAdjust=500
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

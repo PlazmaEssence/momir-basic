@@ -141,6 +141,19 @@ NATs `wlan0` clients out through it automatically, no extra configuration
 needed. Without `eth0` connected, summon/print still work fine; cards just
 render without art.
 
+### Small Pis (Zero W)
+
+The full setup runs several services and builds the card database on the Pi, which
+is too much for a Zero W. Use the single-process version instead. It has the card
+and upload apps on the same ports, but no control panel, Wi-Fi management or ESP32
+support. From your computer, with this project's `.venv` set up:
+
+```bash
+scripts/deploy_lite.sh <user>@<pi-hostname>
+```
+
+Run it again to update. To include newly released cards, put `REFRESH=1` in front.
+
 Useful commands on the Pi:
 ```bash
 sudo systemctl status momir.service           # is the print app running?

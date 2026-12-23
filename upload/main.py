@@ -7,26 +7,29 @@ finished image to printsvc, which owns the actual printer connection.
 Dev (Mac):  uvicorn upload.main:app --reload --port 8001
 Pi:         started by scripts/momir-upload.service on boot
 """
-import base64
 import hashlib
 import io
-import os
 from pathlib import Path
 
-import requests
 from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
-from .render import render_image, render_qr, render_text
+from app import printsvc_client
+from app.printer.render import _width_for_paper
+
+from .render import MAX_IMAGE_HEIGHT_RATIO, render_image, render_qr, render_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-PRINTSVC_URL = os.environ.get("MOMIR_PRINTSVC_URL", "http://127.0.0.1:8002")
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"}
+# Decoded size, ~1-4 bytes a pixel. Checked after JPEGs are scaled down on load,
+# so ordinary phone photos of any resolution are fine.
+MAX_DECODED_PIXELS = 25_000_000
 MAX_TEXT_CHARS = 5000
 FONT_SIZE_CHOICES = ("small", "medium", "large")
 MAX_QR_CHARS = 800
@@ -57,43 +60,16 @@ def index():
     return HTMLResponse(html)
 
 
-def _printsvc_status() -> dict | None:
-    try:
-        resp = requests.get(f"{PRINTSVC_URL}/api/status", timeout=3)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException:
-        return None
-
-
 def _paper_width_mm() -> float:
-    status = _printsvc_status()
+    status = printsvc_client.get_status()
     if status is None:
         raise HTTPException(503, "print service unreachable")
     return status["paper_width_mm"]
 
 
-def _send_to_printsvc(image: Image.Image) -> dict:
-    buf = io.BytesIO()
-    image.save(buf, format="PNG")
-    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-    try:
-        resp = requests.post(f"{PRINTSVC_URL}/api/print", json={"image": encoded}, timeout=30)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException as e:
-        return {"ok": False, "detail": f"print service unreachable: {e}"}
-
-
 @app.get("/api/health")
 def health():
-    status = _printsvc_status()
-    printer_status = status["printer"] if status else {
-        "driver": "unknown",
-        "connected": False,
-        "detail": "print service unreachable",
-    }
-    return {"printer": printer_status}
+    return {"printer": printsvc_client.printer_health()}
 
 
 @app.post("/api/print/image")
@@ -103,13 +79,25 @@ async def print_image(file: UploadFile):
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(400, f"file too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)")
+    # Off the event loop: decoding is slow on a small Pi.
+    return await run_in_threadpool(_print_upload, data)
+
+
+def _print_upload(data: bytes) -> dict:
+    width_mm = _paper_width_mm()
     try:
         source = Image.open(io.BytesIO(data))
+        # JPEGs can be decoded at a fraction of full size, which saves most of
+        # the memory for a big photo. No effect on other formats.
+        width = _width_for_paper(width_mm)
+        source.draft("L", (width, min(source.height, width * MAX_IMAGE_HEIGHT_RATIO)))
+        if source.width * source.height > MAX_DECODED_PIXELS:
+            raise ValueError("too many pixels; resize it first")
         source.load()
     except Exception as e:
         raise HTTPException(400, f"could not read image: {e}")
-    image = render_image(source, _paper_width_mm())
-    return _send_to_printsvc(image)
+    image = render_image(source, width_mm)
+    return printsvc_client.print_image(image)
 
 
 @app.post("/api/print/text")
@@ -122,7 +110,7 @@ def print_text(req: TextPrintRequest):
     if req.font_size not in FONT_SIZE_CHOICES:
         raise HTTPException(400, f"font_size must be one of {FONT_SIZE_CHOICES}")
     image = render_text(text, _paper_width_mm(), font_size=req.font_size, bold_title=req.bold_title)
-    return _send_to_printsvc(image)
+    return printsvc_client.print_image(image)
 
 
 def _qr_image(data: str) -> Image.Image:
@@ -137,11 +125,9 @@ def _qr_image(data: str) -> Image.Image:
 @app.post("/api/qr/preview")
 def qr_preview(req: QrRequest):
     image = _qr_image(req.data)
-    buf = io.BytesIO()
-    image.save(buf, format="PNG")
-    return {"image": base64.b64encode(buf.getvalue()).decode("ascii")}
+    return {"image": printsvc_client.encode_png_base64(image)}
 
 
 @app.post("/api/print/qr")
 def print_qr(req: QrRequest):
-    return _send_to_printsvc(_qr_image(req.data))
+    return printsvc_client.print_image(_qr_image(req.data))
