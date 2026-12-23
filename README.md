@@ -126,6 +126,9 @@ startups after the first are instant.
      | sudo tee /etc/udev/rules.d/99-momir-printer.rules
    sudo udevadm control --reload-rules && sudo udevadm trigger
    ```
+   The USB endpoints are detected automatically. If printing still fails with
+   an endpoint error, set `usb_in_ep` / `usb_out_ep` in `data/config.json`
+   from the `bEndpointAddress` values in `lsusb -v`.
 8. (Optional) ESP32 display: flash the firmware in `firmware/esp32_display/`
    (see its README for the display/touch driver setup that's specific to
    your board), then plug it into the Pi over USB — one cable for both
@@ -135,6 +138,24 @@ startups after the first are instant.
    `udevadm info -a -n /dev/ttyUSB0 | grep -i idVendor` and re-run the
    provisioning script with `MOMIR_ESP32_USB_VENDOR_ID` /
    `MOMIR_ESP32_USB_PRODUCT_ID` set to match.
+
+### Raspberry Pi Zero W / Zero 2 W
+
+The steps above apply, with these differences (not yet tested on a real Zero):
+
+- Use Raspberry Pi OS Lite; the Zero W needs the 32-bit image.
+- 512MB of RAM isn't enough to build the card database, so the app refuses to
+  try. Build it on another computer (`python3 -m app.build_db`) and copy only
+  `data/momir.sqlite3` to the Pi's `data/`; leave `AtomicCards.json.gz` off the
+  Pi. To update the cards later, rebuild and copy the file again, then restart
+  `momir.service`.
+- There's one USB data port: use a micro-USB OTG adapter for the printer, plus
+  a hub (ideally powered) if you also connect the ESP32 display.
+- There's no Ethernet. `setup_pi_ap.sh` ends by switching Wi-Fi to the
+  `MomirVig` access point, which drops an SSH session over Wi-Fi. Join
+  `MomirVig` and add your home network at `http://192.168.4.1`.
+- To save memory, turn off the upload app and ESP32 service in the control
+  panel if you don't use them.
 
 **Card art needs internet.** Plug `eth0` into your router; NetworkManager
 NATs `wlan0` clients out through it automatically, no extra configuration

@@ -248,11 +248,14 @@ def cmc_counts():
 @app.post("/api/rebuild_db")
 def rebuild_db():
     try:
+        build_db.check_build_memory()  # before spending time on the download
         build_db.download_atomic_cards()
         build_db.download_set_list()
         result = build_db.build_database()
     except requests.RequestException as e:
         raise HTTPException(502, f"download failed: {e}")
+    except build_db.InsufficientMemoryError as e:
+        raise HTTPException(507, str(e))
     except Exception as e:
         raise HTTPException(500, f"rebuild failed: {e}")
     return {"ok": True, "card_count": result["card_count"]}

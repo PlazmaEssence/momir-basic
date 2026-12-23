@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 pillow
-python-escpos
+python-escpos[usb]
 requests
 python-multipart
 pyserial

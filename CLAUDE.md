@@ -90,7 +90,11 @@ all four systemd services and a sudoers grant — see the Architecture section b
   the whole build. Fingerprints the source file (mtime+size) plus a `SCHEMA_VERSION`
   constant in a `meta` table to skip rebuilding when nothing changed — bump
   `SCHEMA_VERSION` whenever the filtering logic changes so existing installs rebuild
-  on next startup even though `AtomicCards.json.gz` itself didn't change.
+  on next startup even though `AtomicCards.json.gz` itself didn't change. Building
+  peaks around 800MB of RAM, so `check_build_memory()` refuses on machines under
+  700MB (Pi Zero W / Zero 2 W): startup keeps an existing database, and
+  `/api/rebuild_db` returns 507. Those boards get a `momir.sqlite3` built elsewhere.
+  `MOMIR_FORCE_DB_BUILD=1` overrides.
 - `app/card_art.py` — Scryfall art lookup with an on-disk cache (`data/art_cache/`).
   All network failures are swallowed here; callers get `None` back and render a
   text-only card rather than an error.
@@ -99,8 +103,11 @@ all four systemd services and a sudoers grant — see the Architecture section b
 - `app/printer/` — driver interface (`base.PrinterDriver`: abstract `print_image` /
   `status`, overridable `close()`). `mock.py` writes a PNG to `output/` (the dev
   default, no hardware needed). `escpos_driver.py` wraps `python-escpos` for real
-  USB/serial/network thermal printers; it connects lazily and swallows connection
-  errors into a status string instead of raising. **Any code that replaces or drops
+  USB/serial/network thermal printers; it swallows connection errors into a status
+  string instead of raising. USB/serial are opened up front and `status()` retries
+  (at most every 5s) and notices an unplugged USB printer; network printers are only
+  opened by the first print. USB endpoints come from the device's descriptors unless
+  `usb_in_ep`/`usb_out_ep` are set in the config. **Any code that replaces or drops
   a driver instance must call `.close()` on the old one first** — python-escpos does
   not release a claimed USB interface on garbage collection, only on explicit
   `.close()` (`usb.util.dispose_resources()`). Skipping this leaks USB handles and
@@ -260,7 +267,8 @@ all four systemd services and a sudoers grant — see the Architecture section b
 - `scripts/setup_pi_ap.sh` — Pi-only provisioning script: creates `wlan0`'s
   NetworkManager WPA2 access point profile (SSID `MomirVig` by default, `ipv4
   .method shared` so NetworkManager handles DHCP/NAT out through `eth0`) as a
-  low-priority (`autoconnect-priority -10`) fallback — `panel/network.py`'s
+  low-priority (`autoconnect-priority -10`) fallback, brought up as the script's very
+  last step because that drops SSH sessions over `wlan0` — `panel/network.py`'s
   reconciliation loop is what actually decides live whether wlan0 joins a saved
   network, sits idle (Ethernet already up), or falls back to this AP, but the low
   priority also makes the AP NetworkManager's own last resort as defense in depth.

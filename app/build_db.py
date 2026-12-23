@@ -17,6 +17,7 @@ all online-only.
 """
 import gzip
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -34,6 +35,10 @@ SETLIST_URL = "https://mtgjson.com/api/v5/SetList.json.gz"
 # Bumped whenever the filtering logic below changes so an unchanged
 # AtomicCards.json.gz still triggers a rebuild on the next startup.
 SCHEMA_VERSION = 2
+
+# Parsing AtomicCards.json peaks around 800MB, so boards with 512MB (Pi Zero W /
+# Zero 2 W) run out of memory. The threshold sits below what a 1GB Pi reports.
+MIN_BUILD_MEMORY_MB = 700
 
 SCHEMA = """
 CREATE TABLE cards (
@@ -59,6 +64,34 @@ CREATE TABLE meta (
     value TEXT
 );
 """
+
+
+class InsufficientMemoryError(RuntimeError):
+    """This machine doesn't have the RAM to build the card database."""
+
+
+def _total_memory_mb() -> float | None:
+    """Total RAM, or None where /proc/meminfo doesn't exist (macOS)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) / 1024
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def check_build_memory() -> None:
+    """Raises InsufficientMemoryError if a build would likely exhaust RAM.
+    Set MOMIR_FORCE_DB_BUILD=1 to try anyway (e.g. with a lot of swap)."""
+    total = _total_memory_mb()
+    if total is None or total >= MIN_BUILD_MEMORY_MB or os.environ.get("MOMIR_FORCE_DB_BUILD") == "1":
+        return
+    raise InsufficientMemoryError(
+        f"Not enough memory to build the card database here ({total:.0f} MB RAM, needs about 800 MB). "
+        f"Build it on another computer and copy data/{DB_PATH.name} over."
+    )
 
 
 def _source_fingerprint(path: Path) -> str:
@@ -154,6 +187,7 @@ def build_database(source_path: Path = SOURCE_PATH, db_path: Path = DB_PATH, pro
         raise FileNotFoundError(
             f"Source file not found: {source_path}. Place AtomicCards.json.gz in the data/ directory."
         )
+    check_build_memory()
 
     progress(f"Reading {source_path.name} ...")
     with gzip.open(source_path, "rt", encoding="utf-8") as f:
@@ -232,7 +266,12 @@ def build_database(source_path: Path = SOURCE_PATH, db_path: Path = DB_PATH, pro
 
 def ensure_database(source_path: Path = SOURCE_PATH, db_path: Path = DB_PATH, progress=print) -> None:
     if needs_rebuild(source_path, db_path):
-        build_database(source_path, db_path, progress=progress)
+        try:
+            build_database(source_path, db_path, progress=progress)
+        except InsufficientMemoryError as e:
+            if not db_path.exists():
+                raise
+            progress(f"{e} Keeping the existing {db_path.name}.")
     else:
         progress(f"{db_path.name} is up to date, skipping rebuild")
 

@@ -54,9 +54,9 @@ if ! command -v nmcli >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Installing avahi-daemon (for http://momir.local)"
+echo "==> Installing avahi-daemon (for http://momir.local) and libusb (USB printing)"
 apt-get update -qq
-apt-get install -y -qq avahi-daemon
+apt-get install -y -qq avahi-daemon libusb-1.0-0
 systemctl enable --now avahi-daemon
 
 echo "==> Removing old Wi-Fi client profiles from setup_pi_wifi.sh, if present"
@@ -74,7 +74,8 @@ nmcli connection modify "$CON_NAME" \
   ipv4.addresses "$AP_IP" \
   wifi-sec.key-mgmt wpa-psk \
   wifi-sec.psk "$WIFI_PASSWORD"
-nmcli connection up "$CON_NAME"
+# Not brought up here: that would drop an SSH session running over wlan0 before
+# the rest of this script finished. It is the very last step instead.
 
 echo "==> Installing udev rule for the ESP32 display (stable /dev/momir-esp32)"
 sed -e "s#__ESP32_USB_VENDOR_ID__#${ESP32_USB_VENDOR_ID}#g" -e "s#__ESP32_USB_PRODUCT_ID__#${ESP32_USB_PRODUCT_ID}#g" \
@@ -133,7 +134,10 @@ systemctl restart momir-panel.service
 
 cat <<EOF
 
-Done.
+Everything is installed. Last step: switching wlan0 to the access point.
+
+*** If you are connected over Wi-Fi, this SSH session will now drop. ***
+Join "$SSID" and open http://192.168.4.1 to add your home Wi-Fi network.
 
 Wi-Fi network (fallback) : $SSID
 Password                 : $WIFI_PASSWORD
@@ -152,9 +156,10 @@ none of those networks and no Ethernet connection are available. It also
 has Start/Stop and start-on-boot toggles for the print app, the print
 upload app, and the shared print service.
 
-Internet: plug eth0 into your router (DHCP) — wlan0 clients get NATed out
-through it automatically. Card art still works fine without it; cards just
-render without art.
+Internet: on a Pi with Ethernet, plug eth0 into your router (DHCP) — wlan0 clients get NATed out
+through it automatically. On a Pi without Ethernet (Zero W), add your home
+Wi-Fi in the control panel. With no internet, cards just render without art
+(unless it is already cached).
 
 Check the apps are running with: sudo systemctl status momir.service
                                   sudo systemctl status momir-printsvc.service
@@ -167,3 +172,6 @@ Watch logs with:                 journalctl -u momir.service -f
                                   journalctl -u momir-esp32svc.service -f
                                   journalctl -u momir-panel.service -f
 EOF
+
+# Keep this last: it cuts off SSH sessions that come in over wlan0.
+nmcli connection up "$CON_NAME"

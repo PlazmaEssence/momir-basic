@@ -12,6 +12,10 @@ DEFAULT_CONFIG = {
         "connection": "usb",  # "usb" | "serial" | "network" (escpos only)
         "usb_vendor_id": "0x0000",
         "usb_product_id": "0x0000",
+        # Blank = read from the printer's USB descriptors. Set (e.g. "0x81" /
+        # "0x03", from `lsusb -v`) only if detection picks the wrong ones.
+        "usb_in_ep": "",
+        "usb_out_ep": "",
         "serial_device": "/dev/serial0",
         "serial_baudrate": 19200,
         "network_host": "",
