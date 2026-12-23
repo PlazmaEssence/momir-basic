@@ -3,10 +3,15 @@ const cmcCountEl = document.getElementById("cmc-count");
 const statusEl = document.getElementById("status");
 const previewPanel = document.getElementById("preview-panel");
 const previewImg = document.getElementById("preview-img");
+const previewLoading = document.getElementById("preview-loading");
+const previewLoadingName = document.getElementById("preview-loading-name");
+const previewLoadingNote = document.getElementById("preview-loading-note");
+const previewButtons = document.querySelectorAll(".preview-actions button");
 const previewMeta = document.getElementById("preview-meta");
 const printResult = document.getElementById("print-result");
 
 let currentToken = null;
+let previewRequest = 0; // only the newest request may fill the preview
 let cmcCounts = {};
 
 async function api(path, options) {
@@ -40,7 +45,45 @@ async function refreshStatus() {
   }
 }
 
+// Clears the previous card straight away, so it can't be mistaken for (or printed
+// instead of) the one being fetched, then fills the preview when it arrives.
+async function loadPreview(name, path, body) {
+  const request = ++previewRequest;
+  const lookingUpArt = document.getElementById("setting-art").checked;
+  currentToken = null;
+  previewImg.classList.add("hidden");
+  previewImg.removeAttribute("src");
+  previewMeta.textContent = "";
+  printResult.textContent = "";
+  previewLoadingName.textContent = name;
+  previewLoadingNote.textContent = lookingUpArt ? "Looking up card art…" : "Drawing the card…";
+  previewLoading.classList.remove("hidden", "preview-loading--failed");
+  previewButtons.forEach((b) => (b.disabled = true));
+  // Reroll/Regenerate only make sense for summoned cards, not tokens.
+  const isToken = path === "/api/tokens/preview";
+  document.getElementById("reroll-btn").classList.toggle("hidden", isToken);
+  document.getElementById("regenerate-btn").classList.toggle("hidden", isToken);
+  previewPanel.classList.remove("hidden");
+  previewPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  try {
+    const result = await api(path, { method: "POST", body: JSON.stringify(body) });
+    if (request === previewRequest) showPreview(result);
+    return true;
+  } catch (e) {
+    if (request === previewRequest) {
+      previewLoading.classList.add("preview-loading--failed");
+      previewLoadingNote.textContent = `Error: ${e.message}`;
+      if (path === "/api/summon") document.getElementById("reroll-btn").disabled = false;
+    }
+    return false;
+  }
+}
+
 function showPreview(result) {
+  previewLoading.classList.add("hidden");
+  previewImg.classList.remove("hidden");
+  previewImg.alt = `Preview of ${result.card.name}`;
+  previewButtons.forEach((b) => (b.disabled = false));
   currentToken = result.token;
   previewImg.src = result.image;
   const c = result.card;
@@ -52,40 +95,26 @@ function showPreview(result) {
   previewMeta.textContent = isToken
     ? `${c.type_line || ""}${result.art_wanted && !result.art_used ? " · art unavailable" : ""}`
     : `${c.type_line || ""}${cmcNote}${result.art_used ? "" : " · no art available"}`;
-  // Reroll/Regenerate only make sense for summoned cards, not tokens.
-  document.getElementById("reroll-btn").classList.toggle("hidden", isToken);
-  document.getElementById("regenerate-btn").classList.toggle("hidden", isToken);
   printResult.textContent = "";
   previewPanel.classList.remove("hidden");
   previewPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
-async function summon() {
+function summon() {
   const cmc = parseInt(cmcInput.value, 10) || 0;
-  previewMeta.textContent = "Summoning…";
-  try {
-    const result = await api("/api/summon", {
-      method: "POST",
-      body: JSON.stringify({ cmc }),
-    });
-    showPreview(result);
-  } catch (e) {
-    previewPanel.classList.remove("hidden");
-    previewMeta.textContent = `Error: ${e.message}`;
-  }
+  return loadPreview(`Summoning at mana value ${cmc}`, "/api/summon", { cmc });
 }
 
 async function regenerateCurrent() {
-  if (!currentToken) return;
-  previewMeta.textContent = "Regenerating…";
-  try {
-    const result = await api("/api/regenerate", {
-      method: "POST",
-      body: JSON.stringify({ token: currentToken }),
-    });
-    showPreview(result);
-  } catch (e) {
-    previewMeta.textContent = `Error: ${e.message}`;
+  const token = currentToken;
+  if (!token) return;
+  const name = previewImg.alt.replace(/^Preview of /, "");
+  const request = previewRequest + 1;
+  const ok = await loadPreview(name, "/api/regenerate", { token });
+  if (!ok && request === previewRequest) {
+    // The card itself is still fine, so let them try again.
+    currentToken = token;
+    document.getElementById("regenerate-btn").disabled = false;
   }
 }
 
@@ -151,13 +180,7 @@ searchInput.addEventListener("input", () => {
       results.forEach((card) => {
         const li = document.createElement("li");
         li.innerHTML = `<span>${card.name}</span><span>${card.mana_cost || ""}</span>`;
-        li.addEventListener("click", async () => {
-          const result = await api("/api/preview_card", {
-            method: "POST",
-            body: JSON.stringify({ card_id: card.id }),
-          });
-          showPreview(result);
-        });
+        li.addEventListener("click", () => loadPreview(card.name, "/api/preview_card", { card_id: card.id }));
         searchResults.appendChild(li);
       });
     } catch (e) {
@@ -260,13 +283,7 @@ function rememberToken(t) {
 async function previewToken(t) {
   selectedTokenId = t.id;
   rememberToken(t);
-  previewPanel.classList.remove("hidden");
-  previewMeta.textContent = "Preparing token…";
-  try {
-    showPreview(await api("/api/tokens/preview", { method: "POST", body: JSON.stringify({ token_id: t.id }) }));
-  } catch (e) {
-    previewMeta.textContent = `Error: ${e.message}`;
-  }
+  await loadPreview(t.name, "/api/tokens/preview", { token_id: t.id });
   runTokenSearch();
 }
 
@@ -275,27 +292,17 @@ tokenSearch.addEventListener("input", () => {
   tokenSearchDebounce = setTimeout(runTokenSearch, 200);
 });
 
-document.getElementById("token-custom-form").addEventListener("submit", async (ev) => {
+document.getElementById("token-custom-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   selectedTokenId = null;
-  previewPanel.classList.remove("hidden");
-  previewMeta.textContent = "Preparing token…";
-  try {
-    showPreview(
-      await api("/api/tokens/preview", {
-        method: "POST",
-        body: JSON.stringify({
-          name: document.getElementById("tc-name").value,
-          type_line: document.getElementById("tc-type").value,
-          power: document.getElementById("tc-power").value,
-          toughness: document.getElementById("tc-toughness").value,
-          text: document.getElementById("tc-text").value,
-        }),
-      })
-    );
-  } catch (e) {
-    previewMeta.textContent = `Error: ${e.message}`;
-  }
+  const value = (id) => document.getElementById(id).value;
+  loadPreview(value("tc-name"), "/api/tokens/preview", {
+    name: value("tc-name"),
+    type_line: value("tc-type"),
+    power: value("tc-power"),
+    toughness: value("tc-toughness"),
+    text: value("tc-text"),
+  });
 });
 
 function showTokenBuildState(status) {
