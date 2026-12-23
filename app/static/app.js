@@ -25,6 +25,8 @@ async function refreshStatus() {
   try {
     const health = await api("/api/health");
     const printer = health.printer;
+    // Lite installs get their card data from a computer instead.
+    document.querySelectorAll(".token-build, .db-update").forEach((el) => el.classList.toggle("hidden", !health.can_rebuild));
     statusEl.textContent = "";
     const dot = document.createElement("span");
     dot.className = `status-dot ${printer.connected ? "status-dot--connected" : "status-dot--disconnected"}`;

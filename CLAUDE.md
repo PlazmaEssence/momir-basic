@@ -276,6 +276,21 @@ all four systemd services and a sudoers grant — see the Architecture section b
   stable `/dev/momir-esp32`, and installs the `/etc/sudoers.d/momir-panel`
   grant described above.
 
+- `lite/` — single-process version for small Pis (Zero W, 426 MB usable RAM), where
+  separate services would each load their own copy of FastAPI/Pillow.
+  `lite/main.py` runs the unmodified `app` (8000) and `upload` (8001) FastAPI apps
+  in one event loop and calls `printsvc` directly instead of over HTTP.
+  `app/printsvc_client.py` is the seam: both apps go through it, it speaks HTTP by
+  default, and `use_local()` switches it to direct calls behind a lock. Lite mode
+  never builds the card database (peaks near 800 MB) or token list; those routes
+  return 409 and the UI hides their buttons (`can_rebuild` in `/api/health`).
+  `scripts/deploy_lite.sh <host>` runs on a computer: builds the database there,
+  copies the committed code plus data to `~/momir`, and runs `scripts/setup_lite.sh`,
+  which uses Raspberry Pi OS's packaged libraries (nothing to compile on ARMv6) and
+  installs `momir-lite.service`. It installs no Wi-Fi management, panel or ESP32
+  service; Wi-Fi is handled by the separate `pi-wifi-fallback` project. Library
+  versions are therefore older than a fresh `pip install` (FastAPI 0.115, Pillow 11).
+
 ## Outstanding work
 
 See TODO.md for planned/in-progress features and known issues.
