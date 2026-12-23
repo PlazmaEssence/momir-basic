@@ -61,12 +61,13 @@ def get_settings():
 def update_settings(update: dict = Body(...)):
     # Re-load from disk right before merging so we don't clobber a change
     # app/main.py made to the "art" section of the same file in between.
-    cfg = config_module.load_config()
-    cfg["printer"].update(update)
-    state.config = cfg
-    state.driver.close()
-    state.driver = get_driver(state.config["printer"])
-    config_module.save_config(state.config)
+    with config_module.LOCK:
+        cfg = config_module.load_config()
+        cfg["printer"].update(update)
+        config_module.save_config(cfg)
+        state.config = cfg
+        state.driver.close()
+        state.driver = get_driver(state.config["printer"])
     return state.config["printer"]
 
 

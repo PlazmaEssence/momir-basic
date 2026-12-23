@@ -1,9 +1,15 @@
 """Loads/creates data/config.json — the one place printer + art settings live."""
 import json
+import os
+import threading
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CONFIG_PATH = DATA_DIR / "config.json"
+
+# Hold this from load_config() to save_config() when changing a section, so two
+# saves in one process (lite mode) can't undo each other.
+LOCK = threading.RLock()
 
 DEFAULT_CONFIG = {
     "printer": {
@@ -48,5 +54,10 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    # Write aside, then swap in, so a reader or a power cut never sees half a file.
+    tmp = CONFIG_PATH.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(CONFIG_PATH)

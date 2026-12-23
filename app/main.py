@@ -330,8 +330,9 @@ def update_settings(update: SettingsUpdate):
     if update.art:
         # Re-load from disk right before merging so we don't clobber a change
         # printsvc made to the "printer" section of the same file in between.
-        cfg = config_module.load_config()
-        cfg["art"].update(update.art)
-        config_module.save_config(cfg)
+        with config_module.LOCK:
+            cfg = config_module.load_config()
+            cfg["art"].update(update.art)
+            config_module.save_config(cfg)
         state.art_config = cfg["art"]
     return {"printer": _printsvc_get_settings(), "art": state.art_config}
